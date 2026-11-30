@@ -1,11 +1,12 @@
 import UIKit
 
-/// Fichier « dépôt » (comme CloudStream) : une liste de sources OPDS à ajouter d'un coup.
-/// { "name": "Mon dépôt", "sources": [ { "name": "Ma biblio", "url": "https://…/opds" } ] }
+/// Fichier « dépôt » (comme CloudStream) : une liste de sources à ajouter d'un coup.
+/// { "name": "Mon dépôt", "sources": [ { "name": "Anime-Sama", "type": "anime-sama", "url": "https://anime-sama.to" } ] }
 struct RepoManifest: Decodable {
     struct Item: Decodable {
         let name: String
         let url: String
+        let type: String?
         let username: String?
     }
     let name: String?
@@ -35,25 +36,32 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
 
     private var custom: [CustomSource] { return SourceStore.shared.sources }
 
+    private func isAnimeSama(_ source: CustomSource) -> Bool {
+        return source.name.lowercased().contains("anime-sama") ||
+               source.name.lowercased().contains("animesama") ||
+               source.url.lowercased().contains("anime-sama")
+    }
+
     func numberOfSections(in tableView: UITableView) -> Int { return 2 }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return section == 0 ? 1 : custom.count + 1
+        return section == 0 ? 2 : custom.count + 1
     }
 
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        return section == 0 ? "Intégrée" : "Mes sources"
+        return section == 0 ? "Intégrées" : "Mes sources"
     }
 
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         guard section == 1 else { return nil }
         return """
-        Colle l'adresse d'un catalogue OPDS ou d'un dépôt JSON (liste de catalogues).
+        Colle l'adresse d'un catalogue OPDS, d'une source (ex. Anime-Sama) ou d'un dépôt JSON.
         Exemples :
-        • Komga : http://IP-du-PC:25600/opds/v1.2/catalog (avec identifiant)
+        • Dépôt JSON : https://…/depot.json
+        • Anime-Sama : https://anime-sama.to
+        • Komga : http://IP-du-PC:25600/opds/v1.2/catalog
         • Kavita : http://IP-du-PC:5000/api/opds/<clé API>
-        • Calibre-Web : http://IP-du-PC:8083/opds
-        Lecture : streaming OPDS-PSE et fichiers CBZ. Glisse vers la gauche pour supprimer.
+        Glisse vers la gauche pour supprimer une source.
         """
     }
 
@@ -65,9 +73,15 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
         let sel = UIView()
         sel.backgroundColor = Theme.surface2
         cell.selectedBackgroundView = sel
+
         if indexPath.section == 0 {
-            cell.textLabel?.text = "MangaDex"
-            cell.detailTextLabel?.text = "Catalogue en ligne · \(Settings.languageName(Settings.shared.language))"
+            if indexPath.row == 0 {
+                cell.textLabel?.text = "MangaDex"
+                cell.detailTextLabel?.text = "Catalogue en ligne · \(Settings.languageName(Settings.shared.language))"
+            } else {
+                cell.textLabel?.text = "Anime-Sama"
+                cell.detailTextLabel?.text = "Scans VF · Catalogue & chapitres"
+            }
             cell.accessoryType = .disclosureIndicator
         } else if indexPath.row < custom.count {
             let s = custom[indexPath.row]
@@ -84,11 +98,21 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         if indexPath.section == 0 {
-            navigationController?.pushViewController(BrowseViewController(), animated: true)
+            if indexPath.row == 0 {
+                navigationController?.pushViewController(BrowseViewController(), animated: true)
+            } else {
+                let vc = AnimeSamaBrowseViewController(baseURL: AnimeSamaSource.shared.defaultBaseURL, title: "Anime-Sama")
+                navigationController?.pushViewController(vc, animated: true)
+            }
         } else if indexPath.row < custom.count {
             let s = custom[indexPath.row]
             guard let url = URL(string: s.url) else { return }
-            navigationController?.pushViewController(OPDSFeedViewController(source: s, url: url, title: s.name), animated: true)
+            if isAnimeSama(s) {
+                let vc = AnimeSamaBrowseViewController(baseURL: url, title: s.name)
+                navigationController?.pushViewController(vc, animated: true)
+            } else {
+                navigationController?.pushViewController(OPDSFeedViewController(source: s, url: url, title: s.name), animated: true)
+            }
         } else {
             addSource()
         }
@@ -110,9 +134,9 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
 
     @objc private func addSource() {
         let a = UIAlertController(title: "Ajouter une source",
-                                  message: "Adresse d'un catalogue OPDS ou d'un dépôt JSON.",
+                                  message: "Adresse d'un dépôt JSON, d'Anime-Sama ou d'un catalogue OPDS.",
                                   preferredStyle: .alert)
-        a.addTextField { $0.placeholder = "Adresse (http://…)"; $0.keyboardType = .URL; $0.autocapitalizationType = .none; $0.autocorrectionType = .no }
+        a.addTextField { $0.placeholder = "Adresse (https://…)"; $0.keyboardType = .URL; $0.autocapitalizationType = .none; $0.autocorrectionType = .no }
         a.addTextField { $0.placeholder = "Nom (facultatif)" }
         a.addTextField { $0.placeholder = "Identifiant (facultatif)"; $0.autocapitalizationType = .none; $0.autocorrectionType = .no }
         a.addTextField { $0.placeholder = "Mot de passe (facultatif)"; $0.isSecureTextEntry = true }
@@ -129,7 +153,7 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
     private func add(urlText: String, name: String, user: String, password: String) {
         var s = urlText
         if s.isEmpty { return }
-        if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") { s = "http://" + s }
+        if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") { s = "https://" + s }
         guard let url = URL(string: s), url.host != nil else {
             showAlert("Adresse invalide", nil)
             return
@@ -137,7 +161,8 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
         let wait = UIAlertController(title: "Connexion…", message: nil, preferredStyle: .alert)
         present(wait, animated: true)
 
-        let src = CustomSource(id: UUID().uuidString, name: name.isEmpty ? (url.host ?? "Source") : name,
+        let defaultName = name.isEmpty ? (url.host ?? "Source") : name
+        let src = CustomSource(id: UUID().uuidString, name: defaultName,
                                url: url.absoluteString, username: user.isEmpty ? nil : user)
         SourceStore.shared.add(src, password: password)
 
@@ -149,8 +174,11 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
                 if let m = manifest, !m.sources.isEmpty {
                     SourceStore.shared.remove(id: src.id)
                     for item in m.sources {
-                        let n = m.name.map { "\($0) · \(item.name)" } ?? item.name
-                        SourceStore.shared.add(CustomSource(id: UUID().uuidString, name: n, url: item.url,
+                        let baseTitle = m.name.map { "\($0) · \(item.name)" } ?? item.name
+                        let finalName = (item.type?.lowercased() == "anime-sama" && !baseTitle.lowercased().contains("anime-sama"))
+                            ? "\(baseTitle) (Anime-Sama)"
+                            : baseTitle
+                        SourceStore.shared.add(CustomSource(id: UUID().uuidString, name: finalName, url: item.url,
                                                             username: item.username ?? (user.isEmpty ? nil : user)),
                                                password: password)
                     }
@@ -159,7 +187,16 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
                     }
                     return
                 }
-                // 2) Sinon, catalogue OPDS
+
+                // 2) Source Anime-Sama directe ?
+                if self.isAnimeSama(src) {
+                    wait.dismiss(animated: true) {
+                        self.showAlert("Source ajoutée", "\(src.name) prête à l'emploi.")
+                    }
+                    return
+                }
+
+                // 3) Sinon, catalogue OPDS
                 OPDSClient.shared.fetchFeed(url, source: src) { result in
                     wait.dismiss(animated: true) {
                         if case .failure(let e) = result {
@@ -180,6 +217,224 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
         let a = UIAlertController(title: title, message: msg, preferredStyle: .alert)
         a.addAction(UIAlertAction(title: "OK", style: .default, handler: nil))
         present(a, animated: true)
+    }
+}
+
+// MARK: - Catalogue Anime-Sama
+
+final class AnimeSamaBrowseViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UISearchResultsUpdating {
+    private let baseURL: URL
+    private let tableView = UITableView(frame: .zero, style: .plain)
+    private let messageLabel = UILabel()
+    private var allMangas: [AnimeSamaManga] = []
+    private var filteredMangas: [AnimeSamaManga] = []
+    private var searchController: UISearchController?
+
+    init(baseURL: URL, title: String) {
+        self.baseURL = baseURL
+        super.init(nibName: nil, bundle: nil)
+        self.title = title
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) non utilisé") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.background
+        navigationItem.largeTitleDisplayMode = .never
+
+        tableView.frame = view.bounds
+        tableView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        tableView.backgroundColor = Theme.background
+        tableView.separatorColor = Theme.surface2
+        tableView.rowHeight = 92
+        tableView.tableFooterView = UIView()
+        tableView.register(OPDSEntryCell.self, forCellReuseIdentifier: "m")
+        tableView.dataSource = self
+        tableView.delegate = self
+        view.addSubview(tableView)
+
+        messageLabel.textColor = Theme.secondaryText
+        messageLabel.textAlignment = .center
+        messageLabel.numberOfLines = 0
+        messageLabel.frame = view.bounds.insetBy(dx: 32, dy: 40)
+        messageLabel.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(messageLabel)
+
+        let sc = UISearchController(searchResultsController: nil)
+        sc.obscuresBackgroundDuringPresentation = false
+        sc.hidesNavigationBarDuringPresentation = false
+        sc.searchResultsUpdater = self
+        sc.searchBar.placeholder = "Rechercher un manga…"
+        sc.searchBar.barStyle = .black
+        sc.searchBar.keyboardAppearance = .dark
+        navigationItem.searchController = sc
+        navigationItem.hidesSearchBarWhenScrolling = false
+        definesPresentationContext = true
+        searchController = sc
+
+        loadCatalog()
+    }
+
+    private func loadCatalog() {
+        messageLabel.text = "Chargement du catalogue…"
+        messageLabel.isHidden = false
+        AnimeSamaSource.shared.loadSitemap(baseURL: baseURL) { [weak self] items in
+            guard let self = self else { return }
+            self.allMangas = items
+            self.filteredMangas = items
+            self.messageLabel.isHidden = !items.isEmpty
+            if items.isEmpty {
+                self.messageLabel.text = "Catalogue indisponible ou bloqué."
+            }
+            self.tableView.reloadData()
+        }
+    }
+
+    func updateSearchResults(for searchController: UISearchController) {
+        let q = (searchController.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty {
+            filteredMangas = allMangas
+            tableView.reloadData()
+            return
+        }
+        AnimeSamaSource.shared.search(query: q, baseURL: baseURL) { [weak self] results in
+            guard let self = self else { return }
+            self.filteredMangas = results
+            self.tableView.reloadData()
+        }
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        return filteredMangas.count
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "m", for: indexPath) as! OPDSEntryCell
+        let m = filteredMangas[indexPath.row]
+        cell.titleLabel.text = m.title
+        cell.subtitleLabel.text = "Anime-Sama · Scans VF"
+        cell.showsCover = m.coverURL != nil
+        cell.cover.setImage(url: m.coverURL, targetWidth: 200)
+        cell.accessoryType = .disclosureIndicator
+        cell.setNeedsLayout()
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        let m = filteredMangas[indexPath.row]
+        let vc = AnimeSamaChaptersViewController(manga: m, baseURL: baseURL)
+        navigationController?.pushViewController(vc, animated: true)
+    }
+}
+
+final class AnimeSamaChaptersViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+    private let manga: AnimeSamaManga
+    private let baseURL: URL
+    private let tableView = UITableView(frame: .zero, style: .plain)
+    private let messageLabel = UILabel()
+    private var chapters: [AnimeSamaChapter] = []
+
+    private var seriesKey: String { "animesama:\(manga.id)" }
+
+    init(manga: AnimeSamaManga, baseURL: URL) {
+        self.manga = manga
+        self.baseURL = baseURL
+        super.init(nibName: nil, bundle: nil)
+        self.title = manga.title
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) non utilisé") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.background
+        navigationItem.largeTitleDisplayMode = .never
+
+        tableView.frame = view.bounds
+        tableView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        tableView.backgroundColor = Theme.background
+        tableView.separatorColor = Theme.surface2
+        tableView.rowHeight = 56
+        tableView.tableFooterView = UIView()
+        tableView.dataSource = self
+        tableView.delegate = self
+        view.addSubview(tableView)
+
+        messageLabel.textColor = Theme.secondaryText
+        messageLabel.textAlignment = .center
+        messageLabel.numberOfLines = 0
+        messageLabel.frame = view.bounds.insetBy(dx: 32, dy: 40)
+        messageLabel.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(messageLabel)
+
+        NotificationCenter.default.addObserver(self, selector: #selector(reload), name: Store.changed, object: nil)
+        loadChapters()
+    }
+
+    @objc private func reload() { tableView.reloadData() }
+
+    private func loadChapters() {
+        messageLabel.text = "Chargement des chapitres…"
+        messageLabel.isHidden = false
+        AnimeSamaSource.shared.getChapters(for: manga, baseURL: baseURL) { [weak self] list in
+            guard let self = self else { return }
+            self.chapters = list.reversed()
+            self.messageLabel.isHidden = !self.chapters.isEmpty
+            if self.chapters.isEmpty {
+                self.messageLabel.text = "Aucun chapitre trouvé."
+            }
+            self.tableView.reloadData()
+        }
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        return chapters.count
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        let ch = chapters[indexPath.row]
+        cell.backgroundColor = Theme.background
+        cell.textLabel?.textColor = Theme.text
+        cell.detailTextLabel?.textColor = Theme.secondaryText
+        cell.textLabel?.text = ch.title
+        var sub = "\(ch.pageCount) pages"
+        if Store.shared.readChapters(seriesKey).contains(ch.id) {
+            sub += " · ✓ Lu"
+        }
+        cell.detailTextLabel?.text = sub
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        let ordered = Array(chapters.reversed())
+        guard let idx = ordered.firstIndex(where: { $0.id == chapters[indexPath.row].id }) else { return }
+
+        let modelChapters = ordered.map {
+            Chapter(id: $0.id, volume: nil, number: $0.number, title: $0.title,
+                    language: "fr", pages: $0.pageCount, publishAt: nil, group: "Anime-Sama")
+        }
+        let byId = Dictionary(ordered.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let summary = MangaSummary(id: seriesKey, title: manga.title, coverURL: manga.coverURL?.absoluteString)
+        let rootURL = baseURL
+
+        let reader = ReaderViewController(
+            manga: summary,
+            chapters: modelChapters,
+            index: idx,
+            startPage: 0,
+            pageLoader: { ch, done in
+                guard let item = byId[ch.id] else { done(.failure(NSError(domain: "AnimeSama", code: -1))); return }
+                let pagePairs = AnimeSamaSource.shared.pageURLs(for: item, mangaID: manga.id, baseURL: rootURL)
+                let urls = pagePairs.map { $0.url }
+                done(.success(urls))
+            }
+        )
+        reader.modalPresentationStyle = .fullScreen
+        present(reader, animated: true)
     }
 }
 
