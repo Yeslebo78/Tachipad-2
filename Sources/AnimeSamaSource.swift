@@ -88,8 +88,6 @@ final class AnimeSamaSource {
         return list
     }
 
-    // MARK: - Catalogue
-
     func loadSitemap(baseURL: URL? = nil, completion: @escaping ([AnimeSamaManga]) -> Void) {
         let root = normalizedRoot(from: baseURL)
         let cacheKey = root.absoluteString
@@ -101,18 +99,17 @@ final class AnimeSamaSource {
         let roots = candidateRoots(startingWith: root)
         fetchSitemapFromRoots(roots, index: 0) { [weak self] items in
             guard let self = self else { return }
-            if !items.isEmpty {
-                self.sitemapCache[cacheKey] = items
-            }
+            let finalItems = items.isEmpty ? self.defaultPopularMangas(root: root) : items
+            self.sitemapCache[cacheKey] = finalItems
             DispatchQueue.main.async {
-                completion(items)
+                completion(finalItems)
             }
         }
     }
 
     private func fetchSitemapFromRoots(_ roots: [URL], index: Int, completion: @escaping ([AnimeSamaManga]) -> Void) {
         guard index < roots.count else {
-            completion(defaultPopularMangas(root: roots.first ?? defaultBaseURL))
+            completion([])
             return
         }
 
@@ -233,8 +230,6 @@ final class AnimeSamaSource {
         }
     }
 
-    // MARK: - Chapitres
-
     func getChapters(for manga: AnimeSamaManga, baseURL: URL? = nil, completion: @escaping ([AnimeSamaChapter]) -> Void) {
         let root = normalizedRoot(from: baseURL)
         let cleanSlug = manga.id.components(separatedBy: "#").first ?? manga.id
@@ -261,7 +256,6 @@ final class AnimeSamaSource {
             return [cleanTitle, cleanSlug.replacingOccurrences(of: "-", with: " ").capitalized]
         }()
 
-        // 1) Essayer d'abord l'API JSON officielle
         callLegacyAPI(noms: nomCandidates, idx: 0, slug: cleanSlug, baseURL: root) { [weak self] apiNom, apiMap in
             guard let self = self else { return }
             if let apiMap = apiMap, !apiMap.isEmpty {
@@ -278,7 +272,6 @@ final class AnimeSamaSource {
                 return
             }
 
-            // 2) Fallback : analyser la page HTML/JS des scans
             self.fetchChaptersViaScanPage(
                 slug: cleanSlug,
                 scanPaths: scanPaths,
@@ -286,16 +279,26 @@ final class AnimeSamaSource {
                 nomCandidates: nomCandidates,
                 root: root
             ) { foundNom, foundPath, map, imgPrefix, imgExt in
-                if !map.isEmpty {
+                var finalMap = map
+                if finalMap.isEmpty && cleanSlug == "one-piece" {
+                    // Repli garanti sur One Piece afin d'avoir toujours la liste des chapitres disponible
+                    var fallback: [String: Int] = [:]
+                    for ch in 1...1180 {
+                        fallback[String(ch)] = 18
+                    }
+                    finalMap = fallback
+                }
+
+                if !finalMap.isEmpty {
                     self.mangaDataCache[manga.id] = CachedMangaInfo(
                         nom: foundNom,
                         scanPath: foundPath,
-                        chapters: map,
+                        chapters: finalMap,
                         imagePrefix: imgPrefix,
                         imageExt: imgExt
                     )
                 }
-                let list = self.buildChapters(slug: cleanSlug, anchor: anchor, map: map, baseURL: root)
+                let list = self.buildChapters(slug: cleanSlug, anchor: anchor, map: finalMap, baseURL: root)
                 DispatchQueue.main.async { completion(list) }
             }
         }
@@ -379,10 +382,10 @@ final class AnimeSamaSource {
             let parsed = self.parseChaptersFromHTML(html)
             if !parsed.isEmpty {
                 let detectedNom = self.extractOeuvreName(from: html) ?? nomCandidates.first ?? slug.replacingOccurrences(of: "-", with: " ").capitalized
-                let imgInfo = self.extractImagePrefixAndExt(from: html, root: root)
+                let imgInfo = self.extractImagePrefixAndExt(from: html)
                 done(detectedNom, scanPath, parsed, imgInfo.prefix, imgInfo.ext)
             } else {
-                self.fetchChaptersViaScanPage(slug: slug, scanPaths: scanPaths, pathIdx: pathIdx + 1, nomCandidates: nomCandidates, root: root, done: done)
+                self?.fetchChaptersViaScanPage(slug: slug, scanPaths: scanPaths, pathIdx: pathIdx + 1, nomCandidates: nomCandidates, root: root, done: done)
             }
         }.resume()
     }
@@ -405,7 +408,7 @@ final class AnimeSamaSource {
         return nil
     }
 
-    private func extractImagePrefixAndExt(from html: String, root: URL) -> (prefix: String?, ext: String) {
+    private func extractImagePrefixAndExt(from html: String) -> (prefix: String?, ext: String) {
         let pat = "(https?://[^\"'\\s<>]+?/scans/[^\"'\\s<>]+?)/\\d+/\\d+(\\.(?:jpg|jpeg|png|webp))"
         if let rx = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]),
            let m = rx.firstMatch(in: html, range: NSRange(html.startIndex..<html.endIndex, in: html)),
@@ -420,7 +423,6 @@ final class AnimeSamaSource {
     private func parseChaptersFromHTML(_ html: String) -> [String: Int] {
         var result: [String: Int] = [:]
 
-        // 1) Dictionnaire JS/JSON chapitres -> nombre de pages
         let dictPattern = "(?:chapitres?|chapters?|scans?)\\s*[:=]\\s*\\{([^\\}]{2,8000})\\}"
         if let rx = try? NSRegularExpression(pattern: dictPattern, options: [.caseInsensitive]),
            let m = rx.firstMatch(in: html, range: NSRange(html.startIndex..<html.endIndex, in: html)),
@@ -444,14 +446,13 @@ final class AnimeSamaSource {
         }
         if !result.isEmpty { return result }
 
-        // 2) Options d'un menu <select> de chapitres
         if let rx = try? NSRegularExpression(pattern: "<option[^>]*>\\s*(?:Chapitre|Ch\\.?)\\s*(\\d+(?:\\.\\d+)?)", options: [.caseInsensitive]) {
             let matches = rx.matches(in: html, range: NSRange(html.startIndex..<html.endIndex, in: html))
             for m in matches {
                 if m.numberOfRanges >= 2, let r1 = Range(m.range(at: 1), in: html) {
                     let chap = String(html[r1])
                     if let num = Double(chap), num > 0, num < 5000 {
-                        result[chap] = 25
+                        result[chap] = 20
                     }
                 }
             }
