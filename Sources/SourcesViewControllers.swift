@@ -495,6 +495,10 @@ final class AnimeSamaChaptersViewController: UIViewController, UITableViewDataSo
                 let pagePairs = AnimeSamaSource.shared.pageURLs(for: item, mangaID: mangaIDCopy, baseURL: rootURLCopy)
                 let urls = pagePairs.map { $0.url }
                 done(.success(urls))
+            },
+            pageRefererProvider: { ch in
+                guard let item = byId[ch.id] else { return nil }
+                return AnimeSamaSource.shared.pageURLs(for: item, mangaID: mangaIDCopy, baseURL: rootURLCopy).first?.referer
             }
         )
         reader.modalPresentationStyle = .fullScreen
