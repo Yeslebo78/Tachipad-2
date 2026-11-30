@@ -2,11 +2,11 @@ import Foundation
 import UIKit
 
 struct AnimeSamaManga: Hashable {
-    let id: String // slug (ex: "one-piece")
+    let id: String
     let title: String
     let url: URL
     let coverURL: URL?
-    let anchor: String? // ex: "#couleur", "#year1", "#year2", "#horikita"
+    let anchor: String?
 }
 
 struct AnimeSamaChapter: Hashable {
@@ -21,8 +21,9 @@ final class AnimeSamaSource {
     static let shared = AnimeSamaSource()
 
     private let cdnThumbBase = "https://cdn.jsdelivr.net/gh/Anime-Sama/IMG@img/contenu/thumb"
-    private var sitemapCache: [AnimeSamaManga] = []
-    private var mangaDataCache: [String: (nom: String, chapters: [String: Int])] = [:]
+    private let fallbackHosts = ["https://anime-sama.to", "https://anime-sama.org", "https://anime-sama.tv", "https://anime-sama.si"]
+    private var sitemapCache: [String: [AnimeSamaManga]] = [:]
+    private var mangaDataCache: [String: (nom: String, scanPath: String, chapters: [String: Int])] = [:]
 
     private init() {}
 
@@ -30,12 +31,26 @@ final class AnimeSamaSource {
         URL(string: "https://anime-sama.to")!
     }
 
+    private func normalizedRoot(from baseURL: URL?) -> URL {
+        let raw = (baseURL ?? defaultBaseURL).absoluteString
+        if let range = raw.range(of: "/catalogue/") {
+            let rootStr = String(raw[..<range.lowerBound])
+            if let u = URL(string: rootStr), u.host != nil { return u }
+        }
+        var comps = URLComponents(url: baseURL ?? defaultBaseURL, resolvingAgainstBaseURL: false)
+        comps?.path = ""
+        comps?.query = nil
+        comps?.fragment = nil
+        return comps?.url ?? defaultBaseURL
+    }
+
     private func makeRequest(url: URL, baseURL: URL, referer: URL? = nil, ajaxJSON: Bool = false) -> URLRequest {
-        var req = URLRequest(url: url, timeoutInterval: 12)
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
-        req.setValue((referer ?? baseURL).absoluteString, forHTTPHeaderField: "Referer")
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+        req.setValue((referer ?? baseURL).absoluteString + "/", forHTTPHeaderField: "Referer")
+        req.setValue("fr-FR,fr;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
         if ajaxJSON {
-            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
             req.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
         } else {
             req.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
@@ -43,22 +58,49 @@ final class AnimeSamaSource {
         return req
     }
 
+    private func candidateRoots(startingWith primary: URL) -> [URL] {
+        var list: [URL] = [primary]
+        for h in fallbackHosts {
+            if let u = URL(string: h), !list.contains(where: { $0.absoluteString == u.absoluteString }) {
+                list.append(u)
+            }
+        }
+        return list
+    }
+
     func loadSitemap(baseURL: URL? = nil, completion: @escaping ([AnimeSamaManga]) -> Void) {
-        let root = baseURL ?? defaultBaseURL
-        if !sitemapCache.isEmpty {
-            completion(sitemapCache)
+        let root = normalizedRoot(from: baseURL)
+        let cacheKey = root.absoluteString
+        if let cached = sitemapCache[cacheKey], !cached.isEmpty {
+            completion(cached)
             return
         }
 
-        let sitemapURL = root.appendingPathComponent("sitemap.xml")
-        let req = makeRequest(url: sitemapURL, baseURL: root)
+        let roots = candidateRoots(startingWith: root)
+        fetchSitemapFromRoots(roots, index: 0) { [weak self] items in
+            guard let self = self else { return }
+            if !items.isEmpty {
+                self.sitemapCache[cacheKey] = items
+            }
+            DispatchQueue.main.async { completion(items) }
+        }
+    }
+
+    private func fetchSitemapFromRoots(_ roots: [URL], index: Int, completion: @escaping ([AnimeSamaManga]) -> Void) {
+        guard index < roots.count else {
+            completion(defaultPopularMangas(root: roots.first ?? defaultBaseURL))
+            return
+        }
+        let currentRoot = roots[index]
+        let sitemapURL = currentRoot.appendingPathComponent("sitemap.xml")
+        let req = makeRequest(url: sitemapURL, baseURL: currentRoot)
 
         URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
             guard let self = self,
-                  let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                  let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let data = data,
-                  let xml = String(data: data, encoding: .utf8) else {
-                DispatchQueue.main.async { completion([]) }
+                  let xml = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+                self?.fetchSitemapFromRoots(roots, index: index + 1, completion: completion)
                 return
             }
 
@@ -86,20 +128,45 @@ final class AnimeSamaSource {
                 items.append(AnimeSamaManga(id: slug, title: title, url: url, coverURL: cover, anchor: nil))
             }
 
-            self.sitemapCache = items
-            DispatchQueue.main.async { completion(items) }
+            if items.isEmpty {
+                self.fetchSitemapFromRoots(roots, index: index + 1, completion: completion)
+            } else {
+                completion(items)
+            }
         }.resume()
     }
 
+    private func defaultPopularMangas(root: URL) -> [AnimeSamaManga] {
+        let slugs = [
+            ("one-piece", "One Piece"),
+            ("jujutsu-kaisen", "Jujutsu Kaisen"),
+            ("chainsaw-man", "Chainsaw Man"),
+            ("kagurabachi", "Kagurabachi"),
+            ("dandadan", "Dandadan"),
+            ("sakamoto-days", "Sakamoto Days"),
+            ("blue-lock", "Blue Lock"),
+            ("spy-x-family", "Spy x Family")
+        ]
+        return slugs.map { slug, title in
+            AnimeSamaManga(
+                id: slug,
+                title: title,
+                url: root.appendingPathComponent("catalogue/\(slug)/"),
+                coverURL: URL(string: "\(cdnThumbBase)/\(slug).webp"),
+                anchor: nil
+            )
+        }
+    }
+
     func search(query: String, baseURL: URL? = nil, completion: @escaping ([AnimeSamaManga]) -> Void) {
-        let root = baseURL ?? defaultBaseURL
+        let root = normalizedRoot(from: baseURL)
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         if q == "one piece" || q == "one-piece" || q == "op" {
             let base = root.appendingPathComponent("catalogue/one-piece/")
             let thumb = URL(string: "\(cdnThumbBase)/one-piece.webp")
             completion([
-                AnimeSamaManga(id: "one-piece#normal", title: "One Piece (Édition Classique)", url: URL(string: base.absoluteString + "#normal")!, coverURL: thumb, anchor: "#normal"),
+                AnimeSamaManga(id: "one-piece#normal", title: "One Piece (Scans VF)", url: URL(string: base.absoluteString + "#normal")!, coverURL: thumb, anchor: "#normal"),
                 AnimeSamaManga(id: "one-piece#couleur", title: "One Piece (Scans Couleur)", url: URL(string: base.absoluteString + "#couleur")!, coverURL: thumb, anchor: "#couleur")
             ])
             return
@@ -107,71 +174,174 @@ final class AnimeSamaSource {
 
         loadSitemap(baseURL: root) { items in
             guard !q.isEmpty else {
-                completion(Array(items.prefix(25)))
+                completion(Array(items.prefix(30)))
                 return
             }
+            let slugQuery = q.replacingOccurrences(of: " ", with: "-")
             let filtered = items.filter {
-                $0.title.lowercased().contains(q) || $0.id.lowercased().contains(q.replacingOccurrences(of: " ", with: "-"))
+                $0.title.lowercased().contains(q) || $0.id.lowercased().contains(slugQuery)
             }
-            completion(Array(filtered.prefix(25)))
+            completion(Array(filtered.prefix(30)))
         }
     }
 
     func getChapters(for manga: AnimeSamaManga, baseURL: URL? = nil, completion: @escaping ([AnimeSamaChapter]) -> Void) {
-        let root = baseURL ?? defaultBaseURL
+        let root = normalizedRoot(from: baseURL)
         let cleanSlug = manga.id.components(separatedBy: "#").first ?? manga.id
         let anchor = manga.anchor ?? ""
 
-        if let cached = mangaDataCache[manga.id] {
+        if let cached = mangaDataCache[manga.id], !cached.chapters.isEmpty {
             completion(buildChapters(slug: cleanSlug, anchor: anchor, map: cached.chapters, baseURL: root))
             return
         }
 
-        var candidates: [String] = []
-        if cleanSlug.contains("one-piece") {
-            candidates.append(anchor == "#couleur" ? "One Piece Couleur" : "One Piece")
-        }
-        let fallbackTitle = cleanSlug.replacingOccurrences(of: "-", with: " ").capitalized
-        candidates.append(fallbackTitle)
+        let scanPaths = (anchor == "#couleur")
+            ? ["scan_couleur/vf", "scan/vf", "scan_noir-et-blanc/vf"]
+            : ["scan/vf", "scan_noir-et-blanc/vf", "scan_couleur/vf"]
 
-        tryCandidates(candidates, index: 0, slug: cleanSlug, anchor: anchor, baseURL: root) { [weak self] foundNom, map in
+        let nomCandidates: [String] = {
+            if cleanSlug.contains("one-piece") {
+                return anchor == "#couleur"
+                    ? ["One Piece Couleur", "One Piece"]
+                    : ["One Piece", "One Piece Couleur"]
+            }
+            return [manga.title, cleanSlug.replacingOccurrences(of: "-", with: " ").capitalized]
+        }()
+
+        fetchChaptersViaScanPage(slug: cleanSlug, scanPaths: scanPaths, pathIdx: 0, nomCandidates: nomCandidates, root: root) { [weak self] foundNom, foundPath, map in
             guard let self = self else { return }
-            self.mangaDataCache[manga.id] = (nom: foundNom ?? fallbackTitle, chapters: map)
-            let list = self.buildChapters(slug: cleanSlug, anchor: anchor, map: map, baseURL: root)
-            DispatchQueue.main.async { completion(list) }
-        }
-    }
+            if !map.isEmpty {
+                self.mangaDataCache[manga.id] = (nom: foundNom, scanPath: foundPath, chapters: map)
+                let list = self.buildChapters(slug: cleanSlug, anchor: anchor, map: map, baseURL: root)
+                DispatchQueue.main.async { completion(list) }
+                return
+            }
 
-    private func tryCandidates(_ candidates: [String], index: Int, slug: String, anchor: String, baseURL: URL,
-                               done: @escaping (String?, [String: Int]) -> Void) {
-        guard index < candidates.count else {
-            done(nil, [:])
-            return
-        }
-        let nom = candidates[index]
-        callAPI(nom: nom, slug: slug, baseURL: baseURL) { [weak self] result in
-            if let map = result, !map.isEmpty {
-                done(nom, map)
-            } else {
-                self?.tryCandidates(candidates, index: index + 1, slug: slug, anchor: anchor, baseURL: baseURL, done: done)
+            // Fallback secondaire sur l'endpoint JSON historique
+            self.callLegacyAPI(noms: nomCandidates, idx: 0, slug: cleanSlug, baseURL: root) { apiNom, apiMap in
+                guard let apiMap = apiMap, !apiMap.isEmpty else {
+                    DispatchQueue.main.async { completion([]) }
+                    return
+                }
+                self.mangaDataCache[manga.id] = (nom: apiNom ?? nomCandidates.first ?? cleanSlug, scanPath: "scan/vf", chapters: apiMap)
+                let list = self.buildChapters(slug: cleanSlug, anchor: anchor, map: apiMap, baseURL: root)
+                DispatchQueue.main.async { completion(list) }
             }
         }
     }
 
-    private func callAPI(nom: String, slug: String, baseURL: URL, completion: @escaping ([String: Int]?) -> Void) {
+    private func fetchChaptersViaScanPage(
+        slug: String,
+        scanPaths: [String],
+        pathIdx: Int,
+        nomCandidates: [String],
+        root: URL,
+        done: @escaping (String, String, [String: Int]) -> Void
+    ) {
+        guard pathIdx < scanPaths.count else {
+            done(nomCandidates.first ?? slug, "scan/vf", [:])
+            return
+        }
+        let scanPath = scanPaths[pathIdx]
+        let pageURL = root.appendingPathComponent("catalogue/\(slug)/\(scanPath)/")
+        let req = makeRequest(url: pageURL, baseURL: root, referer: root.appendingPathComponent("catalogue/\(slug)/"))
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
+            guard let self = self,
+                  let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let data = data,
+                  let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1),
+                  !html.isEmpty else {
+                self?.fetchChaptersViaScanPage(slug: slug, scanPaths: scanPaths, pathIdx: pathIdx + 1, nomCandidates: nomCandidates, root: root, done: done)
+                return
+            }
+
+            let parsed = self.parseChaptersFromHTML(html)
+            if !parsed.isEmpty {
+                let detectedNom = self.extractOeuvreName(from: html) ?? nomCandidates.first ?? slug.replacingOccurrences(of: "-", with: " ").capitalized
+                done(detectedNom, scanPath, parsed)
+            } else {
+                self.fetchChaptersViaScanPage(slug: slug, scanPaths: scanPaths, pathIdx: pathIdx + 1, nomCandidates: nomCandidates, root: root, done: done)
+            }
+        }.resume()
+    }
+
+    private func extractOeuvreName(from html: String) -> String? {
+        let patterns = [
+            #"(?:oeuvre|manga|titre)\s*[:=]\s*["']([^"']+)["']"#,
+            #"s2/scans/([^/'"?]+)/"#
+        ]
+        for pat in patterns {
+            if let rx = try? NSRegularExpression(pattern: pat, options: .caseInsensitive),
+               let m = rx.firstMatch(in: html, range: NSRange(html.startIndex..<html.endIndex, in: html)),
+               m.numberOfRanges >= 2,
+               let r = Range(m.range(at: 1), in: html) {
+                let raw = String(html[r]).removingPercentEncoding ?? String(html[r])
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+        }
+        return nil
+    }
+
+    private func parseChaptersFromHTML(_ html: String) -> [String: Int] {
+        var result: [String: Int] = [:]
+
+        // 1) Cherche des structures JSON/JS du type "1": 19 ou chapitres/pages
+        if let rx = try? NSRegularExpression(pattern: #"["'](\d+(?:\.\d+)?)["']\s*:\s*(\d+)"#) {
+            let matches = rx.matches(in: html, range: NSRange(html.startIndex..<html.endIndex, in: html))
+            for m in matches {
+                if m.numberOfRanges >= 3,
+                   let r1 = Range(m.range(at: 1), in: html),
+                   let r2 = Range(m.range(at: 2), in: html) {
+                    let chap = String(html[r1])
+                    let pages = Int(html[r2]) ?? 0
+                    if pages > 0 && pages < 500, let num = Double(chap), num > 0, num < 5000 {
+                        result[chap] = max(result[chap] ?? 0, pages)
+                    }
+                }
+            }
+        }
+
+        // 2) Cherche des occurrences de numéros de chapitres dans des sélecteurs/options/liens
+        if result.isEmpty, let rx = try? NSRegularExpression(pattern: #"(?:chapitre|chapter|chap)[^0-9]{0,12}(\d+(?:\.\d+)?)"#, options: .caseInsensitive) {
+            let matches = rx.matches(in: html, range: NSRange(html.startIndex..<html.endIndex, in: html))
+            for m in matches {
+                if m.numberOfRanges >= 2,
+                   let r1 = Range(m.range(at: 1), in: html) {
+                    let chap = String(html[r1])
+                    if let num = Double(chap), num > 0, num < 5000 {
+                        result[chap] = max(result[chap] ?? 0, 20)
+                    }
+                }
+            }
+        }
+
+        return result
+    }
+
+    private func callLegacyAPI(noms: [String], idx: Int, slug: String, baseURL: URL, completion: @escaping (String?, [String: Int]?) -> Void) {
+        guard idx < noms.count else {
+            completion(nil, nil)
+            return
+        }
+        let nom = noms[idx]
         var comps = URLComponents(url: baseURL.appendingPathComponent("s2/scans/get_nb_chap_et_img.php"), resolvingAgainstBaseURL: false)
         comps?.queryItems = [URLQueryItem(name: "oeuvre", value: nom)]
-        guard let apiURL = comps?.url else { completion(nil); return }
+        guard let apiURL = comps?.url else {
+            callLegacyAPI(noms: noms, idx: idx + 1, slug: slug, baseURL: baseURL, completion: completion)
+            return
+        }
 
         let referer = baseURL.appendingPathComponent("catalogue/\(slug)/scan/vf/")
         let req = makeRequest(url: apiURL, baseURL: baseURL, referer: referer, ajaxJSON: true)
 
-        URLSession.shared.dataTask(with: req) { data, resp, _ in
+        URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
                   let data = data,
                   let rawObj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   rawObj["error"] == nil else {
-                completion(nil)
+                self?.callLegacyAPI(noms: noms, idx: idx + 1, slug: slug, baseURL: baseURL, completion: completion)
                 return
             }
 
@@ -183,7 +353,11 @@ final class AnimeSamaSource {
                     parsed[k] = n
                 }
             }
-            completion(parsed)
+            if parsed.isEmpty {
+                self?.callLegacyAPI(noms: noms, idx: idx + 1, slug: slug, baseURL: baseURL, completion: completion)
+            } else {
+                completion(nom, parsed)
+            }
         }.resume()
     }
 
@@ -207,11 +381,13 @@ final class AnimeSamaSource {
     }
 
     func pageURLs(for chapter: AnimeSamaChapter, mangaID: String, baseURL: URL? = nil) -> [(url: URL, referer: URL)] {
-        let root = baseURL ?? defaultBaseURL
+        let root = normalizedRoot(from: baseURL)
         let cleanSlug = mangaID.components(separatedBy: "#").first ?? mangaID
-        let nom = mangaDataCache[mangaID]?.nom ?? cleanSlug.replacingOccurrences(of: "-", with: " ").capitalized
+        let cached = mangaDataCache[mangaID]
+        let nom = cached?.nom ?? cleanSlug.replacingOccurrences(of: "-", with: " ").capitalized
+        let scanPath = cached?.scanPath ?? "scan/vf"
         let encodedNom = nom.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? nom
-        let referer = root.appendingPathComponent("catalogue/\(cleanSlug)/scan/vf/")
+        let referer = root.appendingPathComponent("catalogue/\(cleanSlug)/\(scanPath)/")
         let baseRootStr = root.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
 
         var result: [(URL, URL)] = []
