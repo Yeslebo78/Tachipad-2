@@ -57,10 +57,10 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
         return """
         Colle l'adresse d'un catalogue OPDS, d'une source (ex. Anime-Sama) ou d'un dépôt JSON.
         Exemples :
-        • Dépôt JSON : https://…/depot.json
-        • Anime-Sama : https://anime-sama.to
-        • Komga : http://IP-du-PC:25600/opds/v1.2/catalog
-        • Kavita : http://IP-du-PC:5000/api/opds/<clé API>
+- Dépôt JSON : https://…/depot.json
+- Anime-Sama : https://anime-sama.to
+- Komga : http://IP-du-PC:25600/opds/v1.2/catalog
+- Kavita : http://IP-du-PC:5000/api/opds/<clé API>
         Glisse vers la gauche pour supprimer une source.
         """
     }
@@ -419,16 +419,18 @@ final class AnimeSamaChaptersViewController: UIViewController, UITableViewDataSo
         }
         let byId = Dictionary(ordered.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let summary = MangaSummary(id: seriesKey, title: manga.title, coverURL: manga.coverURL?.absoluteString)
-        let rootURL = baseURL
 
         let reader = ReaderViewController(
             manga: summary,
             chapters: modelChapters,
             index: idx,
             startPage: 0,
-            pageLoader: { ch, done in
-                guard let item = byId[ch.id] else { done(.failure(NSError(domain: "AnimeSama", code: -1))); return }
-                let pagePairs = AnimeSamaSource.shared.pageURLs(for: item, mangaID: manga.id, baseURL: rootURL)
+            pageLoader: { [weak self] ch, done in
+                guard let self = self, let item = byId[ch.id] else {
+                    done(.failure(NSError(domain: "AnimeSama", code: -1)))
+                    return
+                }
+                let pagePairs = AnimeSamaSource.shared.pageURLs(for: item, mangaID: self.manga.id, baseURL: self.baseURL)
                 let urls = pagePairs.map { $0.url }
                 done(.success(urls))
             }
