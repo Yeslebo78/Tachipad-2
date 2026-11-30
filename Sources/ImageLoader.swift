@@ -39,7 +39,7 @@ final class ImageLoader {
     }
 
     @discardableResult
-    func load(_ url: URL, targetWidth: CGFloat, completion: @escaping (UIImage?) -> Void) -> URLSessionDataTask? {
+    func load(_ url: URL, targetWidth: CGFloat, referer: URL? = nil, completion: @escaping (UIImage?) -> Void) -> URLSessionDataTask? {
         let k = key(url, targetWidth)
         if let img = cache.object(forKey: k) {
             completion(img)
@@ -55,6 +55,10 @@ final class ImageLoader {
             return nil
         }
         var req = URLRequest(url: url)
+        if let referer = referer {
+            req.setValue(referer.absoluteString, forHTTPHeaderField: "Referer")
+        }
+        req.setValue("Mozilla/5.0 (iPad; CPU OS 12_5_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/12.1.2 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
         if let host = url.host, let auth = authHeaders[host] {
             req.setValue(auth, forHTTPHeaderField: "Authorization")
         }
@@ -116,14 +120,14 @@ final class RemoteImageView: UIImageView {
     private(set) var url: URL?
     var placeholderColor = Theme.surface2
 
-    func setImage(url: URL?, targetWidth: CGFloat, completion: ((UIImage?) -> Void)? = nil) {
+    func setImage(url: URL?, targetWidth: CGFloat, referer: URL? = nil, completion: ((UIImage?) -> Void)? = nil) {
         task?.cancel()
         task = nil
         self.url = url
         image = nil
         backgroundColor = placeholderColor
         guard let url = url else { completion?(nil); return }
-        task = ImageLoader.shared.load(url, targetWidth: targetWidth) { [weak self] img in
+        task = ImageLoader.shared.load(url, targetWidth: targetWidth, referer: referer) { [weak self] img in
             guard let self = self, self.url == url else { return }
             self.image = img
             if img != nil { self.backgroundColor = .clear }
