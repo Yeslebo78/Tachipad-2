@@ -528,25 +528,34 @@ final class AnimeSamaSource {
         let cleanSlug = mangaID.components(separatedBy: "#").first ?? mangaID
         let cached = mangaDataCache[mangaID]
         let nom = cached?.nom ?? cleanSlug.replacingOccurrences(of: "-", with: " ").capitalized
-        let scanPath = cached?.scanPath ?? "scan/vf"
-        let encodedNom = nom.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? nom
+        let scanPath = cached?.scanPath ?? ((cleanSlug == "one-piece") ? "scan_noir-et-blanc/vf" : "scan/vf")
         let referer = root.appendingPathComponent("catalogue/\(cleanSlug)/\(scanPath)/")
-        let baseRootStr = root.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-
         let pageTotal = max(0, chapter.pageCount)
         guard pageTotal > 0 else { return [] }
 
-        var result: [(URL, URL)] = []
-        for p in 1...pageTotal {
+        // Le nom de dossier est un segment d'URL, pas un chemin complet.
+        var segmentAllowed = CharacterSet.alphanumerics
+        segmentAllowed.insert(charactersIn: "-._~")
+        let encodedNom = nom.addingPercentEncoding(withAllowedCharacters: segmentAllowed) ?? nom
+        let rootString = root.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+
+        var result: [(url: URL, referer: URL)] = []
+        for page in 1...pageTotal {
+            var candidates: [URL] = []
             if let prefix = cached?.imagePrefix {
                 let ext = cached?.imageExt ?? ".jpg"
-                if let imgURL = URL(string: "\(prefix)/\(chapter.number)/\(p)\(ext)") {
-                    result.append((imgURL, referer))
-                    continue
+                if let url = URL(string: "\(prefix)/\(chapter.number)/\(page)\(ext)") {
+                    candidates.append(url)
                 }
             }
-            if let imgURL = URL(string: "\(baseRootStr)/s2/scans/\(encodedNom)/\(chapter.number)/\(p).jpg") {
-                result.append((imgURL, referer))
+            if let url = URL(string: "\(rootString)/s2/scans/\(encodedNom)/\(chapter.number)/\(page)\(cached?.imageExt ?? ".jpg")") {
+                candidates.append(url)
+            }
+            if let url = URL(string: "\(rootString)/s2/scans/\(encodedNom)/\(chapter.number)/\(page).jpg") {
+                candidates.append(url)
+            }
+            if let first = candidates.first {
+                result.append((first, referer))
             }
         }
         return result
