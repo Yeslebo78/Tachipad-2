@@ -1,6 +1,7 @@
 import Foundation
+import UIKit
 
-struct AnimeSamaManga: Identifiable, Hashable {
+struct AnimeSamaManga: Hashable {
     let id: String // slug (ex: "one-piece")
     let title: String
     let url: URL
@@ -8,7 +9,7 @@ struct AnimeSamaManga: Identifiable, Hashable {
     let anchor: String? // ex: "#couleur", "#year1", "#year2", "#horikita"
 }
 
-struct AnimeSamaChapter: Identifiable, Hashable {
+struct AnimeSamaChapter: Hashable {
     let id: String
     let number: String
     let title: String
@@ -42,7 +43,6 @@ final class AnimeSamaSource {
         return req
     }
 
-    // 1. Chargement du sitemap
     func loadSitemap(baseURL: URL? = nil, completion: @escaping ([AnimeSamaManga]) -> Void) {
         let root = baseURL ?? defaultBaseURL
         if !sitemapCache.isEmpty {
@@ -91,7 +91,6 @@ final class AnimeSamaSource {
         }.resume()
     }
 
-    // 2. Recherche
     func search(query: String, baseURL: URL? = nil, completion: @escaping ([AnimeSamaManga]) -> Void) {
         let root = baseURL ?? defaultBaseURL
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -118,7 +117,6 @@ final class AnimeSamaSource {
         }
     }
 
-    // 3. Récupération des chapitres et du nombre de pages via l'API PHP
     func getChapters(for manga: AnimeSamaManga, baseURL: URL? = nil, completion: @escaping ([AnimeSamaChapter]) -> Void) {
         let root = baseURL ?? defaultBaseURL
         let cleanSlug = manga.id.components(separatedBy: "#").first ?? manga.id
@@ -208,7 +206,6 @@ final class AnimeSamaSource {
         }
     }
 
-    // 4. Construction des URLs d'images d'un chapitre
     func pageURLs(for chapter: AnimeSamaChapter, mangaID: String, baseURL: URL? = nil) -> [(url: URL, referer: URL)] {
         let root = baseURL ?? defaultBaseURL
         let cleanSlug = mangaID.components(separatedBy: "#").first ?? mangaID
