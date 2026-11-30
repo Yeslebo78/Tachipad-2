@@ -57,10 +57,10 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
         return """
         Colle l'adresse d'un catalogue OPDS, d'une source (ex. Anime-Sama) ou d'un dépôt JSON.
         Exemples :
-- Dépôt JSON : https://…/depot.json
-- Anime-Sama : https://anime-sama.to
-- Komga : http://IP-du-PC:25600/opds/v1.2/catalog
-- Kavita : http://IP-du-PC:5000/api/opds/<clé API>
+        - Dépôt JSON : https://…/depot.json
+        - Anime-Sama : https://anime-sama.to
+        - Komga : http://IP-du-PC:25600/opds/v1.2/catalog
+        - Kavita : http://IP-du-PC:5000/api/opds/<clé API>
         Glisse vers la gauche pour supprimer une source.
         """
     }
