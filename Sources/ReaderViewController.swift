@@ -38,10 +38,10 @@ final class PageCell: UICollectionViewCell, UIScrollViewDelegate {
         spinner.center = CGPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
     }
 
-    func configure(url: URL, targetWidth: CGFloat) {
+    func configure(url: URL, targetWidth: CGFloat, referer: URL? = nil) {
         scrollView.setZoomScale(1, animated: false)
         spinner.startAnimating()
-        imageView.setImage(url: url, targetWidth: targetWidth) { [weak self] _ in
+        imageView.setImage(url: url, targetWidth: targetWidth, referer: referer) { [weak self] _ in
             self?.spinner.stopAnimating()
         }
         setNeedsLayout()
@@ -81,9 +81,9 @@ final class WebtoonCell: UICollectionViewCell {
         spinner.center = CGPoint(x: contentView.bounds.midX, y: min(contentView.bounds.midY, 120))
     }
 
-    func configure(url: URL, targetWidth: CGFloat, onLoad: @escaping (UIImage?) -> Void) {
+    func configure(url: URL, targetWidth: CGFloat, referer: URL? = nil, onLoad: @escaping (UIImage?) -> Void) {
         spinner.startAnimating()
-        imageView.setImage(url: url, targetWidth: targetWidth) { [weak self] img in
+        imageView.setImage(url: url, targetWidth: targetWidth, referer: referer) { [weak self] img in
             self?.spinner.stopAnimating()
             onLoad(img)
         }
@@ -131,14 +131,18 @@ final class ReaderViewController: UIViewController, UICollectionViewDataSource,
     typealias PageLoader = (Chapter, @escaping (Result<[URL], Error>) -> Void) -> Void
     private let pageLoader: PageLoader?
     private let opdsRef: OPDSHistoryRef?
+    private let pageRefererProvider: ((Chapter) -> URL?)?
+    private var pageReferer: URL?
 
     init(manga: MangaSummary, chapters: [Chapter], index: Int, startPage: Int,
-         pageLoader: PageLoader? = nil, opdsRef: OPDSHistoryRef? = nil) {
+         pageLoader: PageLoader? = nil, opdsRef: OPDSHistoryRef? = nil,
+         pageRefererProvider: ((Chapter) -> URL?)? = nil) {
         self.manga = manga
         self.chapters = chapters
         self.index = index
         self.pageLoader = pageLoader
         self.opdsRef = opdsRef
+        self.pageRefererProvider = pageRefererProvider
         self.mode = Settings.shared.readerMode
         self.pendingPage = startPage
         super.init(nibName: nil, bundle: nil)
@@ -317,6 +321,7 @@ final class ReaderViewController: UIViewController, UICollectionViewDataSource,
         updateOverlay()
 
         let ch = chapters[i]
+        pageReferer = pageRefererProvider?(ch)
         Store.shared.addHistory(manga: manga, chapter: ch, opds: opdsRef)
 
         let loader: PageLoader = pageLoader ?? { chapter, done in
@@ -524,14 +529,14 @@ final class ReaderViewController: UIViewController, UICollectionViewDataSource,
         if mode == .vertical {
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: WebtoonCell.reuseId, for: indexPath) as! WebtoonCell
             let gen = loadGeneration
-            cell.configure(url: pages[i], targetWidth: webtoonTargetWidth) { [weak self] img in
+            cell.configure(url: pages[i], targetWidth: webtoonTargetWidth, referer: pageReferer) { [weak self] img in
                 guard let self = self, gen == self.loadGeneration else { return }
                 self.imageLoaded(img, at: i)
             }
             return cell
         }
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: PageCell.reuseId, for: indexPath) as! PageCell
-        cell.configure(url: pages[i], targetWidth: pagedTargetWidth)
+        cell.configure(url: pages[i], targetWidth: pagedTargetWidth, referer: pageReferer)
         return cell
     }
 
