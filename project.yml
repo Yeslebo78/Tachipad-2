@@ -1,0 +1,35 @@
+name: TachiPad
+options:
+  bundleIdPrefix: com.tachipad
+  deploymentTarget:
+    iOS: "12.2"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+targets:
+  TachiPad:
+    type: application
+    platform: iOS
+    deploymentTarget: "12.2"
+    sources:
+      - path: Sources
+      - path: Resources
+    settings:
+      base:
+        INFOPLIST_FILE: Config/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        PRODUCT_BUNDLE_IDENTIFIER: com.tachipad.app
+        PRODUCT_NAME: TachiPad
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ENABLE_BITCODE: "NO"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+schemes:
+  TachiPad:
+    build:
+      targets:
+        TachiPad: all
