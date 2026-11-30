@@ -122,7 +122,7 @@ final class AnimeSamaSource {
                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let data = data,
                   let xml = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
-                self?.fetchSitemapFromRoots(roots, index: index + 1, completion: completion)
+                self.fetchSitemapFromRoots(roots, index: index + 1, completion: completion)
                 return
             }
 
@@ -385,7 +385,7 @@ final class AnimeSamaSource {
                 let imgInfo = self.extractImagePrefixAndExt(from: html)
                 done(detectedNom, scanPath, parsed, imgInfo.prefix, imgInfo.ext)
             } else {
-                self?.fetchChaptersViaScanPage(slug: slug, scanPaths: scanPaths, pathIdx: pathIdx + 1, nomCandidates: nomCandidates, root: root, done: done)
+                self.fetchChaptersViaScanPage(slug: slug, scanPaths: scanPaths, pathIdx: pathIdx + 1, nomCandidates: nomCandidates, root: root, done: done)
             }
         }.resume()
     }
