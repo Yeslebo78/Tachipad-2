@@ -1,6 +1,6 @@
 import UIKit
 
-/// Fichier « dépôt » (comme CloudStream) : une liste de sources à ajouter d'un coup.
+/// Fichier « dépôt » (façon CloudStream) : une liste de sources à ajouter d'un coup.
 /// { "name": "Mon dépôt", "sources": [ { "name": "Anime-Sama", "type": "anime-sama", "url": "https://anime-sama.to" } ] }
 struct RepoManifest: Decodable {
     struct Item: Decodable {
@@ -32,17 +32,27 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: SourceStore.changed, object: nil)
     }
 
-    @objc private func reload() { tableView.reloadData() }
-
-    private var custom: [CustomSource] { return SourceStore.shared.sources }
-
-    private func isAnimeSama(_ source: CustomSource) -> Bool {
-        return source.name.lowercased().contains("anime-sama") ||
-               source.name.lowercased().contains("animesama") ||
-               source.url.lowercased().contains("anime-sama")
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
-    func numberOfSections(in tableView: UITableView) -> Int { return 2 }
+    @objc private func reload() {
+        tableView.reloadData()
+    }
+
+    private var custom: [CustomSource] {
+        return SourceStore.shared.sources
+    }
+
+    private func isAnimeSama(_ source: CustomSource) -> Bool {
+        let n = source.name.lowercased()
+        let u = source.url.lowercased()
+        return n.contains("anime-sama") || n.contains("animesama") || u.contains("anime-sama")
+    }
+
+    func numberOfSections(in tableView: UITableView) -> Int {
+        return 2
+    }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         return section == 0 ? 2 : custom.count + 1
@@ -54,15 +64,7 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
 
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         guard section == 1 else { return nil }
-        return """
-        Colle l'adresse d'un catalogue OPDS, d'une source (ex. Anime-Sama) ou d'un dépôt JSON.
-        Exemples :
-        - Dépôt JSON : https://…/depot.json
-        - Anime-Sama : https://anime-sama.to
-        - Komga : http://IP-du-PC:25600/opds/v1.2/catalog
-        - Kavita : http://IP-du-PC:5000/api/opds/<clé API>
-        Glisse vers la gauche pour supprimer une source.
-        """
+        return "Colle l'adresse d'un dépôt JSON (façon CloudStream), d'Anime-Sama ou d'un catalogue OPDS (Komga, Kavita, Calibre-Web). Glisse vers la gauche pour supprimer."
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -108,7 +110,8 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
             let s = custom[indexPath.row]
             guard let url = URL(string: s.url) else { return }
             if isAnimeSama(s) {
-                let vc = AnimeSamaBrowseViewController(baseURL: url, title: s.name)
+                let root = AnimeSamaSource.shared.normalizedRoot(from: url)
+                let vc = AnimeSamaBrowseViewController(baseURL: root, title: s.name)
                 navigationController?.pushViewController(vc, animated: true)
             } else {
                 navigationController?.pushViewController(OPDSFeedViewController(source: s, url: url, title: s.name), animated: true)
@@ -123,7 +126,9 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
     }
 
     func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
-        if editingStyle == .delete { SourceStore.shared.remove(id: custom[indexPath.row].id) }
+        if editingStyle == .delete {
+            SourceStore.shared.remove(id: custom[indexPath.row].id)
+        }
     }
 
     func tableView(_ tableView: UITableView, titleForDeleteConfirmationButtonForRowAt indexPath: IndexPath) -> String? {
@@ -133,18 +138,34 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
     // MARK: Ajout
 
     @objc private func addSource() {
-        let a = UIAlertController(title: "Ajouter une source",
-                                  message: "Adresse d'un dépôt JSON, d'Anime-Sama ou d'un catalogue OPDS.",
-                                  preferredStyle: .alert)
-        a.addTextField { $0.placeholder = "Adresse (https://…)"; $0.keyboardType = .URL; $0.autocapitalizationType = .none; $0.autocorrectionType = .no }
+        let a = UIAlertController(
+            title: "Ajouter une source",
+            message: "Adresse d'un dépôt JSON, d'Anime-Sama ou d'un catalogue OPDS.",
+            preferredStyle: .alert
+        )
+        a.addTextField {
+            $0.placeholder = "Adresse (https://…)"
+            $0.keyboardType = .URL
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
         a.addTextField { $0.placeholder = "Nom (facultatif)" }
-        a.addTextField { $0.placeholder = "Identifiant (facultatif)"; $0.autocapitalizationType = .none; $0.autocorrectionType = .no }
-        a.addTextField { $0.placeholder = "Mot de passe (facultatif)"; $0.isSecureTextEntry = true }
+        a.addTextField {
+            $0.placeholder = "Identifiant (facultatif)"
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
+        a.addTextField {
+            $0.placeholder = "Mot de passe (facultatif)"
+            $0.isSecureTextEntry = true
+        }
         for tf in a.textFields ?? [] { tf.keyboardAppearance = .dark }
         a.addAction(UIAlertAction(title: "Annuler", style: .cancel, handler: nil))
         a.addAction(UIAlertAction(title: "Ajouter", style: .default) { [weak self, weak a] _ in
             let f = a?.textFields ?? []
-            func text(_ i: Int) -> String { return f.count > i ? (f[i].text ?? "").trimmingCharacters(in: .whitespaces) : "" }
+            func text(_ i: Int) -> String {
+                return f.count > i ? (f[i].text ?? "").trimmingCharacters(in: .whitespaces) : ""
+            }
             self?.add(urlText: text(0), name: text(1), user: text(2), password: text(3))
         })
         present(a, animated: true)
@@ -153,21 +174,31 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
     private func add(urlText: String, name: String, user: String, password: String) {
         var s = urlText
         if s.isEmpty { return }
-        if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") { s = "https://" + s }
-        guard let url = URL(string: s), url.host != nil else {
+        if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") {
+            s = "https://" + s
+        }
+        guard let rawURL = URL(string: s), rawURL.host != nil else {
             showAlert("Adresse invalide", nil)
             return
         }
+
+        let isAS = rawURL.absoluteString.lowercased().contains("anime-sama") || name.lowercased().contains("anime-sama")
+        let cleanURL = isAS ? AnimeSamaSource.shared.normalizedRoot(from: rawURL) : rawURL
+
         let wait = UIAlertController(title: "Connexion…", message: nil, preferredStyle: .alert)
         present(wait, animated: true)
 
-        let defaultName = name.isEmpty ? (url.host ?? "Source") : name
-        let src = CustomSource(id: UUID().uuidString, name: defaultName,
-                               url: url.absoluteString, username: user.isEmpty ? nil : user)
+        let defaultName = name.isEmpty ? (cleanURL.host ?? "Source") : name
+        let src = CustomSource(
+            id: UUID().uuidString,
+            name: defaultName,
+            url: cleanURL.absoluteString,
+            username: user.isEmpty ? nil : user
+        )
         SourceStore.shared.add(src, password: password)
 
         // 1) Dépôt JSON ?
-        OPDSClient.shared.session.dataTask(with: OPDSClient.shared.request(url, source: src)) { [weak self] data, _, _ in
+        OPDSClient.shared.session.dataTask(with: OPDSClient.shared.request(cleanURL, source: src)) { [weak self] data, _, _ in
             let manifest = data.flatMap { try? JSONDecoder().decode(RepoManifest.self, from: $0) }
             DispatchQueue.main.async {
                 guard let self = self else { return }
@@ -175,12 +206,25 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
                     SourceStore.shared.remove(id: src.id)
                     for item in m.sources {
                         let baseTitle = m.name.map { "\($0) · \(item.name)" } ?? item.name
-                        let finalName = (item.type?.lowercased() == "anime-sama" && !baseTitle.lowercased().contains("anime-sama"))
+                        let itemIsAS = item.type?.lowercased() == "anime-sama" || item.url.lowercased().contains("anime-sama")
+                        let finalName = (itemIsAS && !baseTitle.lowercased().contains("anime-sama"))
                             ? "\(baseTitle) (Anime-Sama)"
                             : baseTitle
-                        SourceStore.shared.add(CustomSource(id: UUID().uuidString, name: finalName, url: item.url,
-                                                            username: item.username ?? (user.isEmpty ? nil : user)),
-                                               password: password)
+                        let itemURLString: String = {
+                            if itemIsAS, let u = URL(string: item.url) {
+                                return AnimeSamaSource.shared.normalizedRoot(from: u).absoluteString
+                            }
+                            return item.url
+                        }()
+                        SourceStore.shared.add(
+                            CustomSource(
+                                id: UUID().uuidString,
+                                name: finalName,
+                                url: itemURLString,
+                                username: item.username ?? (user.isEmpty ? nil : user)
+                            ),
+                            password: password
+                        )
                     }
                     wait.dismiss(animated: true) {
                         self.showAlert("Dépôt ajouté", "\(m.sources.count) source(s) ajoutée(s).")
@@ -188,7 +232,7 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
                     return
                 }
 
-                // 2) Source Anime-Sama directe ?
+                // 2) Source Anime-Sama directe
                 if self.isAnimeSama(src) {
                     wait.dismiss(animated: true) {
                         self.showAlert("Source ajoutée", "\(src.name) prête à l'emploi.")
@@ -197,7 +241,7 @@ final class SourcesViewController: UIViewController, UITableViewDataSource, UITa
                 }
 
                 // 3) Sinon, catalogue OPDS
-                OPDSClient.shared.fetchFeed(url, source: src) { result in
+                OPDSClient.shared.fetchFeed(cleanURL, source: src) { result in
                     wait.dismiss(animated: true) {
                         if case .failure(let e) = result {
                             let a = UIAlertController(title: "Source injoignable", message: e.localizedDescription, preferredStyle: .alert)
@@ -336,7 +380,9 @@ final class AnimeSamaChaptersViewController: UIViewController, UITableViewDataSo
     private let messageLabel = UILabel()
     private var chapters: [AnimeSamaChapter] = []
 
-    private var seriesKey: String { "animesama:\(manga.id)" }
+    private var seriesKey: String {
+        return "animesama:\(manga.id)"
+    }
 
     init(manga: AnimeSamaManga, baseURL: URL) {
         self.manga = manga
@@ -373,7 +419,13 @@ final class AnimeSamaChaptersViewController: UIViewController, UITableViewDataSo
         loadChapters()
     }
 
-    @objc private func reload() { tableView.reloadData() }
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func reload() {
+        tableView.reloadData()
+    }
 
     private func loadChapters() {
         messageLabel.text = "Chargement des chapitres…"
@@ -414,23 +466,33 @@ final class AnimeSamaChaptersViewController: UIViewController, UITableViewDataSo
         guard let idx = ordered.firstIndex(where: { $0.id == chapters[indexPath.row].id }) else { return }
 
         let modelChapters = ordered.map {
-            Chapter(id: $0.id, volume: nil, number: $0.number, title: $0.title,
-                    language: "fr", pages: $0.pageCount, publishAt: nil, group: "Anime-Sama")
+            Chapter(
+                id: $0.id,
+                volume: nil,
+                number: $0.number,
+                title: $0.title,
+                language: "fr",
+                pages: $0.pageCount,
+                publishAt: nil,
+                group: "Anime-Sama"
+            )
         }
         let byId = Dictionary(ordered.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let summary = MangaSummary(id: seriesKey, title: manga.title, coverURL: manga.coverURL?.absoluteString)
+        let mangaIDCopy = manga.id
+        let rootURLCopy = baseURL
 
         let reader = ReaderViewController(
             manga: summary,
             chapters: modelChapters,
             index: idx,
             startPage: 0,
-            pageLoader: { [weak self] ch, done in
-                guard let self = self, let item = byId[ch.id] else {
+            pageLoader: { ch, done in
+                guard let item = byId[ch.id] else {
                     done(.failure(NSError(domain: "AnimeSama", code: -1)))
                     return
                 }
-                let pagePairs = AnimeSamaSource.shared.pageURLs(for: item, mangaID: self.manga.id, baseURL: self.baseURL)
+                let pagePairs = AnimeSamaSource.shared.pageURLs(for: item, mangaID: mangaIDCopy, baseURL: rootURLCopy)
                 let urls = pagePairs.map { $0.url }
                 done(.success(urls))
             }
@@ -504,7 +566,9 @@ final class OPDSFeedViewController: UIViewController, UITableViewDataSource, UIT
     private var loadingMore = false
     private var searchController: UISearchController?
 
-    private var seriesKey: String { return "opds:\(source.id):\(url.absoluteString)" }
+    private var seriesKey: String {
+        return "opds:\(source.id):\(url.absoluteString)"
+    }
 
     init(source: CustomSource, url: URL, title: String) {
         self.source = source
@@ -545,10 +609,19 @@ final class OPDSFeedViewController: UIViewController, UITableViewDataSource, UIT
         load()
     }
 
-    @objc private func storeChanged() { tableView.reloadData() }
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func storeChanged() {
+        tableView.reloadData()
+    }
 
     @objc private func load() {
-        if entries.isEmpty { messageLabel.text = "Chargement…"; messageLabel.isHidden = false }
+        if entries.isEmpty {
+            messageLabel.text = "Chargement…"
+            messageLabel.isHidden = false
+        }
         OPDSClient.shared.fetchFeed(url, source: source) { [weak self] result in
             guard let self = self else { return }
             self.tableView.refreshControl?.endRefreshing()
@@ -611,7 +684,8 @@ final class OPDSFeedViewController: UIViewController, UITableViewDataSource, UIT
             }
             self.searchController?.isActive = false
             self.navigationController?.pushViewController(
-                OPDSFeedViewController(source: self.source, url: u, title: "« \(q) »"), animated: true)
+                OPDSFeedViewController(source: self.source, url: u, title: "« \(q) »"), animated: true
+            )
         }
     }
 
@@ -664,8 +738,16 @@ final class OPDSFeedViewController: UIViewController, UITableViewDataSource, UIT
         let books = entries.filter { $0.isBook }
         guard let idx = books.firstIndex(where: { $0.id == entry.id }) else { return }
         let chapters = books.map {
-            Chapter(id: $0.id, volume: nil, number: nil, title: $0.title, language: "",
-                    pages: $0.pseCount, publishAt: nil, group: $0.author)
+            Chapter(
+                id: $0.id,
+                volume: nil,
+                number: nil,
+                title: $0.title,
+                language: "",
+                pages: $0.pseCount,
+                publishAt: nil,
+                group: $0.author
+            )
         }
         let byId = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let src = source
@@ -676,11 +758,20 @@ final class OPDSFeedViewController: UIViewController, UITableViewDataSource, UIT
         }
         let manga = MangaSummary(id: key, title: title ?? feed.title, coverURL: entry.coverURL?.absoluteString)
         let ref = OPDSHistoryRef(sourceId: source.id, feedURL: url.absoluteString, feedTitle: title ?? feed.title)
-        let reader = ReaderViewController(manga: manga, chapters: chapters, index: idx, startPage: page,
-                                          pageLoader: { ch, done in
-                                              guard let e = byId[ch.id] else { done(.failure(OPDSError.parse)); return }
-                                              OPDSClient.shared.pages(for: e, source: src, completion: done)
-                                          }, opdsRef: ref)
+        let reader = ReaderViewController(
+            manga: manga,
+            chapters: chapters,
+            index: idx,
+            startPage: page,
+            pageLoader: { ch, done in
+                guard let e = byId[ch.id] else {
+                    done(.failure(OPDSError.parse))
+                    return
+                }
+                OPDSClient.shared.pages(for: e, source: src, completion: done)
+            },
+            opdsRef: ref
+        )
         reader.modalPresentationStyle = .fullScreen
         present(reader, animated: true)
     }
