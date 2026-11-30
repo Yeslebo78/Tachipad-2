@@ -245,60 +245,109 @@ final class AnimeSamaSource {
             return
         }
 
-        let scanPaths = (anchor == "#couleur")
-            ? ["scan_couleur/vf", "scan/vf", "scan_noir-et-blanc/vf"]
-            : ["scan/vf", "scan_noir-et-blanc/vf", "scan_couleur/vf"]
-
-        let nomCandidates: [String] = {
-            if cleanSlug == "one-piece" {
-                return anchor == "#couleur"
-                    ? ["One Piece Couleur", "One Piece"]
-                    : ["One Piece", "One Piece Couleur"]
-            }
-            let cleanTitle = manga.title
-                .replacingOccurrences(of: " (Scans VF)", with: "")
-                .replacingOccurrences(of: " (Scans Couleur)", with: "")
-            return [cleanTitle, cleanSlug.replacingOccurrences(of: "-", with: " ").capitalized]
-        }()
-
-        // 1) Essayer d'abord l'API JSON officielle
-        callLegacyAPI(noms: nomCandidates, idx: 0, slug: cleanSlug, baseURL: root) { [weak self] apiNom, apiMap in
+        // Le titre de l'oeuvre et le dossier des scans sont définis par Anime-Sama
+        // dans les appels panneauScan() de la fiche catalogue. On les récupère
+        // avant d'interroger get_nb_chap_et_img.php : le nom affiché n'est pas
+        // toujours le nom technique attendu par l'API.
+        loadScanDefinitions(for: manga, baseURL: root) { [weak self] definitions in
             guard let self = self else { return }
-            if let apiMap = apiMap, !apiMap.isEmpty {
-                let info = CachedMangaInfo(
-                    nom: apiNom ?? nomCandidates.first ?? cleanSlug,
-                    scanPath: scanPaths.first ?? "scan/vf",
-                    chapters: apiMap,
-                    imagePrefix: nil,
-                    imageExt: ".jpg"
-                )
-                self.mangaDataCache[manga.id] = info
-                let list = self.buildChapters(slug: cleanSlug, anchor: anchor, map: apiMap, baseURL: root)
-                DispatchQueue.main.async { completion(list) }
+            let selected = self.selectScanDefinition(definitions, anchor: anchor)
+            let fallbackNames = [manga.title
+                .replacingOccurrences(of: " (Scans VF)", with: "")
+                .replacingOccurrences(of: " (Scans Couleur)", with: ""),
+                cleanSlug.replacingOccurrences(of: "-", with: " ").capitalized]
+            let names = selected.map { [$0.nom] } ?? fallbackNames
+            let scanPath = selected?.path ?? ((anchor == "#couleur") ? "scan_couleur/vf" : "scan_noir-et-blanc/vf")
+
+            self.callLegacyAPI(noms: names, idx: 0, slug: cleanSlug, baseURL: root, refererPath: scanPath) { apiNom, apiMap in
+                if let apiMap = apiMap, !apiMap.isEmpty {
+                    self.mangaDataCache[manga.id] = CachedMangaInfo(
+                        nom: apiNom ?? names.first ?? cleanSlug,
+                        scanPath: scanPath,
+                        chapters: apiMap,
+                        imagePrefix: nil,
+                        imageExt: ".jpg"
+                    )
+                    let list = self.buildChapters(slug: cleanSlug, anchor: anchor, map: apiMap, baseURL: root)
+                    DispatchQueue.main.async { completion(list) }
+                    return
+                }
+
+                // Secours : inspecter directement le HTML de la page de scans.
+                let paths = selected.map { [$0.path] } ?? [
+                    "scan_noir-et-blanc/vf", "scan/vf", "scan_couleur/vf"
+                ]
+                self.fetchChaptersViaScanPage(
+                    slug: cleanSlug,
+                    scanPaths: paths,
+                    pathIdx: 0,
+                    nomCandidates: names,
+                    root: root
+                ) { foundNom, foundPath, map, imgPrefix, imgExt in
+                    if !map.isEmpty {
+                        self.mangaDataCache[manga.id] = CachedMangaInfo(
+                            nom: foundNom,
+                            scanPath: foundPath,
+                            chapters: map,
+                            imagePrefix: imgPrefix,
+                            imageExt: imgExt
+                        )
+                    }
+                    let list = self.buildChapters(slug: cleanSlug, anchor: anchor, map: map, baseURL: root)
+                    DispatchQueue.main.async { completion(list) }
+                }
+            }
+        }
+    }
+
+    private typealias ScanDefinition = (nom: String, path: String)
+
+    private func loadScanDefinitions(for manga: AnimeSamaManga, baseURL: URL,
+                                     completion: @escaping ([ScanDefinition]) -> Void) {
+        let slug = manga.id.components(separatedBy: "#").first ?? manga.id
+        let pageURL = baseURL.appendingPathComponent("catalogue/\\(slug)/")
+        let request = makeRequest(url: pageURL, baseURL: baseURL)
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let data = data,
+                  let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+                DispatchQueue.main.async { completion([]) }
                 return
             }
 
-            // 2) Fallback : analyser la page HTML/JS des scans
-            self.fetchChaptersViaScanPage(
-                slug: cleanSlug,
-                scanPaths: scanPaths,
-                pathIdx: 0,
-                nomCandidates: nomCandidates,
-                root: root
-            ) { foundNom, foundPath, map, imgPrefix, imgExt in
-                if !map.isEmpty {
-                    self.mangaDataCache[manga.id] = CachedMangaInfo(
-                        nom: foundNom,
-                        scanPath: foundPath,
-                        chapters: map,
-                        imagePrefix: imgPrefix,
-                        imageExt: imgExt
-                    )
+            let pattern = #"panneauScan\\s*\\(\\s*([\\"'])(.*?)\\1\\s*,\\s*([\\"'])(.*?)\\3\\s*\\)"#
+            let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators])
+            let range = NSRange(html.startIndex..<html.endIndex, in: html)
+            let matches = regex?.matches(in: html, range: range) ?? []
+            var found: [ScanDefinition] = []
+            var seen = Set<String>()
+            for match in matches where match.numberOfRanges >= 5 {
+                guard let titleRange = Range(match.range(at: 2), in: html),
+                      let pathRange = Range(match.range(at: 4), in: html) else { continue }
+                let title = String(html[titleRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                var path = String(html[pathRange]).replacingOccurrences(of: "\\\\/", with: "/")
+                path = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if path.lowercased().hasSuffix("/vf") { path = String(path.dropLast(3)) }
+                path = path + "/vf"
+                if !title.isEmpty, !path.isEmpty, seen.insert(title + "|" + path).inserted {
+                    found.append((nom: title, path: path))
                 }
-                let list = self.buildChapters(slug: cleanSlug, anchor: anchor, map: map, baseURL: root)
-                DispatchQueue.main.async { completion(list) }
             }
+            DispatchQueue.main.async { completion(found) }
+        }.resume()
+    }
+
+    private func selectScanDefinition(_ definitions: [ScanDefinition], anchor: String) -> ScanDefinition? {
+        if anchor == "#couleur" {
+            return definitions.first(where: { $0.path.lowercased().contains("couleur") }) ?? definitions.first
         }
+        if anchor == "#normal" {
+            return definitions.first(where: {
+                let path = $0.path.lowercased()
+                return path.contains("noir") || !path.contains("couleur")
+            }) ?? definitions.first
+        }
+        return definitions.first
     }
 
     private func callLegacyAPI(
@@ -316,7 +365,7 @@ final class AnimeSamaSource {
         var comps = URLComponents(url: baseURL.appendingPathComponent("s2/scans/get_nb_chap_et_img.php"), resolvingAgainstBaseURL: false)
         comps?.queryItems = [URLQueryItem(name: "oeuvre", value: nom)]
         guard let apiURL = comps?.url else {
-            callLegacyAPI(noms: noms, idx: idx + 1, slug: slug, baseURL: baseURL, completion: completion)
+            callLegacyAPI(noms: noms, idx: idx + 1, slug: slug, baseURL: baseURL, refererPath: refererPath, completion: completion)
             return
         }
 
