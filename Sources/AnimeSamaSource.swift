@@ -305,7 +305,7 @@ final class AnimeSamaSource {
     private func loadScanDefinitions(for manga: AnimeSamaManga, baseURL: URL,
                                      completion: @escaping ([ScanDefinition]) -> Void) {
         let slug = manga.id.components(separatedBy: "#").first ?? manga.id
-        let pageURL = baseURL.appendingPathComponent("catalogue/\\(slug)/")
+        let pageURL = baseURL.appendingPathComponent("catalogue/\(slug)/")
         let request = makeRequest(url: pageURL, baseURL: baseURL)
         URLSession.shared.dataTask(with: request) { data, response, _ in
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
@@ -315,7 +315,7 @@ final class AnimeSamaSource {
                 return
             }
 
-            let pattern = #"panneauScan\\s*\\(\\s*([\\"'])(.*?)\\1\\s*,\\s*([\\"'])(.*?)\\3\\s*\\)"#
+            let pattern = #"panneauScan\s*\(\s*(["'])(.*?)\1\s*,\s*(["'])(.*?)\3\s*\)"#
             let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators])
             let range = NSRange(html.startIndex..<html.endIndex, in: html)
             let matches = regex?.matches(in: html, range: range) ?? []
@@ -351,16 +351,10 @@ final class AnimeSamaSource {
     }
 
     private func callLegacyAPI(
-        noms: [String],
-        idx: Int,
-        slug: String,
-        baseURL: URL,
+        noms: [String], idx: Int, slug: String, baseURL: URL, refererPath: String,
         completion: @escaping (String?, [String: Int]?) -> Void
     ) {
-        guard idx < noms.count else {
-            completion(nil, nil)
-            return
-        }
+        guard idx < noms.count else { completion(nil, nil); return }
         let nom = noms[idx]
         var comps = URLComponents(url: baseURL.appendingPathComponent("s2/scans/get_nb_chap_et_img.php"), resolvingAgainstBaseURL: false)
         comps?.queryItems = [URLQueryItem(name: "oeuvre", value: nom)]
@@ -368,30 +362,29 @@ final class AnimeSamaSource {
             callLegacyAPI(noms: noms, idx: idx + 1, slug: slug, baseURL: baseURL, refererPath: refererPath, completion: completion)
             return
         }
-
-        let referer = baseURL.appendingPathComponent("catalogue/\(slug)/scan/vf/")
+        let referer = baseURL.appendingPathComponent("catalogue/\(slug)/\(refererPath)/")
         let req = makeRequest(url: apiURL, baseURL: baseURL, referer: referer, ajaxJSON: true)
-
         URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
             guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let data = data,
                   let rawObj = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any],
                   rawObj["error"] == nil else {
-                self?.callLegacyAPI(noms: noms, idx: idx + 1, slug: slug, baseURL: baseURL, completion: completion)
+                self?.callLegacyAPI(noms: noms, idx: idx + 1, slug: slug, baseURL: baseURL, refererPath: refererPath, completion: completion)
                 return
             }
-
             var parsed: [String: Int] = [:]
-            for (k, v) in rawObj {
-                if let n = v as? Int, n > 0 {
-                    parsed[k] = n
-                } else if let s = v as? String, let n = Int(s), n > 0 {
-                    parsed[k] = n
+            for (key, value) in rawObj {
+                guard key.range(of: #"^\d+(?:\.\d+)?$"#, options: .regularExpression) != nil else { continue }
+                if let number = value as? NSNumber, number.intValue > 0 {
+                    parsed[key] = number.intValue
+                } else if let string = value as? String, let count = Int(string), count > 0 {
+                    parsed[key] = count
+                } else if let pages = value as? [Any], !pages.isEmpty {
+                    parsed[key] = pages.count
                 }
             }
-
             if parsed.isEmpty {
-                self?.callLegacyAPI(noms: noms, idx: idx + 1, slug: slug, baseURL: baseURL, completion: completion)
+                self?.callLegacyAPI(noms: noms, idx: idx + 1, slug: slug, baseURL: baseURL, refererPath: refererPath, completion: completion)
             } else {
                 completion(nom, parsed)
             }
