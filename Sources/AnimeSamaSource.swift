@@ -241,7 +241,7 @@ final class AnimeSamaSource {
         let anchor = manga.anchor ?? ""
 
         if let cached = mangaDataCache[manga.id], !cached.chapters.isEmpty {
-            completion(buildChapters(slug: cleanSlug, anchor: anchor, map: cached.chapters, baseURL: root))
+            completion(buildChapters(slug: cleanSlug, anchor: anchor, map: cached.chapters, baseURL: root, scanPath: cached.scanPath))
             return
         }
 
@@ -268,7 +268,7 @@ final class AnimeSamaSource {
                         imagePrefix: nil,
                         imageExt: ".jpg"
                     )
-                    let list = self.buildChapters(slug: cleanSlug, anchor: anchor, map: apiMap, baseURL: root)
+                    let list = self.buildChapters(slug: cleanSlug, anchor: anchor, map: apiMap, baseURL: root, scanPath: scanPath)
                     DispatchQueue.main.async { completion(list) }
                     return
                 }
@@ -293,7 +293,7 @@ final class AnimeSamaSource {
                             imageExt: imgExt
                         )
                     }
-                    let list = self.buildChapters(slug: cleanSlug, anchor: anchor, map: map, baseURL: root)
+                    let list = self.buildChapters(slug: cleanSlug, anchor: anchor, map: map, baseURL: root, scanPath: foundPath)
                     DispatchQueue.main.async { completion(list) }
                 }
             }
@@ -502,7 +502,7 @@ final class AnimeSamaSource {
         return result
     }
 
-    private func buildChapters(slug: String, anchor: String, map: [String: Int], baseURL: URL) -> [AnimeSamaChapter] {
+    private func buildChapters(slug: String, anchor: String, map: [String: Int], baseURL: URL, scanPath: String? = nil) -> [AnimeSamaChapter] {
         let sortedKeys = map.keys.sorted { a, b in
             (Double(a) ?? 0) < (Double(b) ?? 0)
         }
@@ -510,7 +510,8 @@ final class AnimeSamaSource {
 
         return sortedKeys.compactMap { chapStr in
             guard let count = map[chapStr], count > 0 else { return nil }
-            let urlStr = "\(rootStr)/catalogue/\(slug)/scan/vf/?chap=\(chapStr)\(anchor)"
+            let path = scanPath ?? ((slug == "one-piece") ? ((anchor == "#couleur") ? "scan_couleur/vf" : "scan_noir-et-blanc/vf") : "scan/vf")
+            let urlStr = "\(rootStr)/catalogue/\(slug)/\(path)/?chap=\(chapStr)\(anchor)"
             guard let url = URL(string: urlStr) else { return nil }
             return AnimeSamaChapter(
                 id: "\(slug)-chap-\(chapStr)\(anchor)",
