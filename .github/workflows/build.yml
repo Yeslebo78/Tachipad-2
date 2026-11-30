@@ -7,12 +7,15 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Version de Xcode
-        run: xcodebuild -version
+      - name: Sélectionner Xcode 16.4
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+          xcodebuild -showsdks
 
       - name: Installer XcodeGen
         run: which xcodegen || brew install xcodegen
@@ -20,7 +23,7 @@ jobs:
       - name: Générer le projet Xcode
         run: xcodegen generate
 
-      - name: Compiler (sans signature)
+      - name: Compiler pour iOS 12.2 et versions ultérieures
         run: |
           set -o pipefail
           xcodebuild \
@@ -30,6 +33,7 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
+            IPHONEOS_DEPLOYMENT_TARGET=12.2 \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build
 
@@ -39,10 +43,10 @@ jobs:
           test -n "$APP"
           mkdir -p Payload
           cp -R "$APP" Payload/
-          zip -qry TachiPad.ipa Payload
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload TachiPad.ipa
 
       - name: Publier l'IPA
         uses: actions/upload-artifact@v4
         with:
-          name: TachiPad-ipa
+          name: TachiPad-ipa-ios12-xcode16
           path: TachiPad.ipa
